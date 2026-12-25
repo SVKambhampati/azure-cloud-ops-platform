@@ -5,3 +5,8 @@ functions/.venv/
 functions/__pycache__/
 functions/.vscode/
 .claude/
+
+.venv/
+__pycache__/
+.pytest_cache/
+.azurite/
