@@ -1,22 +1,12 @@
-const API_BASE = "https://cloud-ops-functions-sk.azurewebsites.net/api";
+// Set VITE_API_BASE (e.g. https://<app>.azurewebsites.net/api) for live mode;
+// without it the dashboard replays a held-out benchmark scenario.
+export const API_BASE = import.meta.env.VITE_API_BASE?.replace(/\/$/, '');
 
-export async function getProcessedEvents() {
-  const res = await fetch(`${API_BASE}/getprocessedevents`);
-  if (!res.ok) throw new Error(`Failed to fetch events (${res.status})`);
+async function get(path) {
+  const res = await fetch(`${API_BASE}${path}`);
+  if (!res.ok) throw new Error(`${path} failed (${res.status})`);
   return res.json();
 }
 
-export async function submitTelemetry(eventType, source, payload) {
-  const res = await fetch(`${API_BASE}/submittelemetry`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      event_type: eventType,
-      source,
-      payload,
-    }),
-  });
-
-  if (!res.ok) throw new Error(`Failed to submit event (${res.status})`);
-  return res.json();
-}
+export const getEvents = (limit = 50) => get(`/events?limit=${limit}`);
+export const getIncidents = (limit = 50) => get(`/incidents?limit=${limit}`);

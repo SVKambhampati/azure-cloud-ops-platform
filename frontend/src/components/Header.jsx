@@ -1,34 +1,16 @@
-function Header({ lastUpdated, systemHealth, loading }) {
-  const status = systemHealth?.status ?? 'unknown';
-  const statusText = loading
-    ? 'Connecting'
-    : status === 'critical'
-    ? 'Critical'
-    : status === 'warning'
-    ? 'Degraded'
-    : status === 'healthy'
-    ? 'Nominal'
-    : 'Unknown';
-
+function Header({ live }) {
   return (
     <header className="header">
-      <div className="header-left">
-        <span className="logo">
-          CloudOps<span className="logo-slash">/</span>Monitor
-        </span>
-        <span className="header-env">Azure · Prod</span>
-      </div>
-
-      <div className="header-center">
-        <span className={`header-status header-status--${status}`}>
-          <span className="header-status-dot"></span>
-          {statusText}
-        </span>
-      </div>
-
-      <div className="header-right">
-        {lastUpdated && <span className="header-ts">{lastUpdated}</span>}
-      </div>
+      <span className="logo">
+        CloudOps<span className="logo-slash">/</span>Monitor
+      </span>
+      <span className={`mode mode--${live ? 'live' : 'demo'}`}>
+        <span className="mode-dot" />
+        {live ? 'Live · Azure Functions API' : 'Replay · held-out benchmark scenario'}
+      </span>
+      <a className="header-link" href="https://github.com/SVKambhampati/azure-cloud-ops-platform">
+        Source
+      </a>
     </header>
   );
 }
