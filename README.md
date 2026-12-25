@@ -56,12 +56,20 @@ With 5,000 or more events, the original read takes longer than the dashboard's
 writes are **13.8× faster** than one blob per event (0.34s vs 4.71s per 1,000
 events). Full output: [`results/query.json`](results/query.json).
 
-### Ingestion
+### Ingestion: per-request client vs batched, reused producer (Event Hubs emulator)
 
-`benchmarks/ingest_bench.py` compares the original send path (a new Event Hub
-client per request) with the batched, connection-reusing producer used now. It
-needs an Event Hub (the docker-compose emulator or Azure) and writes
-`results/ingest.json`.
+| Send path | Throughput | Latency |
+|---|---|---|
+| Original: new Event Hub client per event | 2.0 events/s | p50 504 ms, p95 513 ms per event |
+| Now: one reused producer, batches partitioned by service | **218.8 events/s** | 0.11 ms per event (amortized) |
+
+That is a **≥109× throughput gain**. The batched path was still capped by the
+emulator's ingress throttle (it backed off twice). Without the cap, its
+per-event cost works out to roughly 9,000 events/s, so real Azure would be
+limited by throughput units, not by the client. These numbers come from the
+local emulator, which has no network round-trip. On Azure every new connection
+also pays a TLS handshake and an auth exchange, so the gap would likely be wider.
+Full output: [`results/ingest.json`](results/ingest.json).
 
 ## How it works
 

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from azure.eventhub import EventData, EventHubProducerClient
+from azure.eventhub.exceptions import EventDataSendError
 
 from cloudops.simulator import METRICS, STEP_S, generate
 
@@ -33,6 +34,21 @@ def samples(n):
     return out
 
 
+THROTTLES = {"per_event": 0, "batched": 0}
+
+
+def send(p, batch, path):
+    """Send, backing off when the namespace throttles (ingress quota ~1,000 events/s per unit)."""
+    while True:
+        try:
+            return p.send_batch(batch)
+        except EventDataSendError as e:
+            if "throttled" not in str(e):
+                raise
+            THROTTLES[path] += 1
+            time.sleep(1)
+
+
 def per_event(conn, events):
     lat = []
     t0 = time.perf_counter()
@@ -42,7 +58,7 @@ def per_event(conn, events):
         with p:
             b = p.create_batch()
             b.add(EventData(json.dumps(e)))
-            p.send_batch(b)
+            send(p, b, "per_event")
         lat.append(time.perf_counter() - t)
     return time.perf_counter() - t0, lat
 
@@ -65,10 +81,10 @@ def batched(conn, events, batch_size=500):
                     try:
                         b.add(d)
                     except ValueError:
-                        p.send_batch(b)
+                        send(p, b, "batched")
                         b = p.create_batch(partition_key=svc)
                         b.add(d)
-                p.send_batch(b)
+                send(p, b, "batched")
             lat.append((time.perf_counter() - t) / len(chunk))  # amortized per event
     return time.perf_counter() - t0, lat
 
@@ -87,14 +103,18 @@ if __name__ == "__main__":
     conn = os.environ["EVENTHUB_CONN"]
     evs = samples(args.events)
 
-    slow_s, slow_lat = per_event(conn, evs[:args.per_event_sample])
+    # Batched first: the per-event path opens one connection per send, and its
+    # leftover connections can trip the namespace connection quota for whatever runs next.
     fast_s, fast_lat = batched(conn, evs)
+    time.sleep(15)
+    slow_s, slow_lat = per_event(conn, evs[:args.per_event_sample])
     out = {
         "per_event": {"events": len(slow_lat), "events_per_s": round(len(slow_lat) / slow_s, 1),
                       "p50_ms": round(statistics.median(slow_lat) * 1000, 1), "p95_ms": round(pct(slow_lat, .95), 1)},
         "batched": {"events": len(evs), "events_per_s": round(len(evs) / fast_s, 1),
                     "p50_ms_per_event": round(statistics.median(fast_lat) * 1000, 3)},
     }
+    out["throttle_backoffs"] = THROTTLES
     out["throughput_gain"] = round(out["batched"]["events_per_s"] / out["per_event"]["events_per_s"], 1)
     out["target"] = "emulator" if "UseDevelopmentEmulator=true" in conn else "azure"
     (ROOT / "results").mkdir(exist_ok=True)
