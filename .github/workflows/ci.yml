@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    services:
+      azurite:  # lets tests/test_table_store.py run against a real Table API
+        image: mcr.microsoft.com/azure-storage/azurite
+        ports: ["10000:10000", "10002:10002"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r functions/requirements.txt azure-storage-blob pytest
+      - run: pytest -q
+      - name: Detection benchmark smoke run (4 held-out scenarios)
+        run: PYTHONPATH=functions python -m benchmarks.detection_eval --seeds 4 --no-write
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  bicep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: az bicep build --file infra/main.bicep

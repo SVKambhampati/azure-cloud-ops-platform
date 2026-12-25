@@ -79,6 +79,7 @@ def markdown(res, meta):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, default=50)
+    ap.add_argument("--no-write", action="store_true", help="print only; keep committed results untouched")
     args = ap.parse_args()
     seeds = list(range(TEST_SEED0, TEST_SEED0 + args.seeds))
 
@@ -89,8 +90,10 @@ if __name__ == "__main__":
             "points": len(seeds) * 3 * POINTS_PER_DAY * 4 * len(METRICS), "updates_per_s": throughput(),
             "machine": f"{platform.machine()}, Python {platform.python_version()}",
             "wall_s": round(time.perf_counter() - t, 1)}
+    print(markdown(res, meta))
+    if args.no_write:
+        raise SystemExit
     (ROOT / "results").mkdir(exist_ok=True)
     (ROOT / "results/detection.json").write_text(json.dumps({"meta": meta, "results": res}, indent=2) + "\n")
     (ROOT / "results/detection.md").write_text(markdown(res, meta))
     export_demo(ROOT / "frontend/public/demo/scenario.json")
-    print(markdown(res, meta))
