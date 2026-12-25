@@ -1,0 +1,31 @@
+{
+  "write_1000_events_s": {
+    "blob_per_event": 4.71,
+    "table_batched": 0.34,
+    "speedup": 13.8
+  },
+  "latest_50_read": [
+    {
+      "events": 1000,
+      "blob_scan_ms": 2039.2,
+      "table_service_ms": 3.12,
+      "table_all_services_ms": 14.7,
+      "speedup": 653
+    },
+    {
+      "events": 5000,
+      "blob_scan_ms": 9997.5,
+      "table_service_ms": 3.64,
+      "table_all_services_ms": 14.22,
+      "speedup": 2746
+    },
+    {
+      "events": 20000,
+      "blob_scan_ms": 39627.8,
+      "table_service_ms": 5.2,
+      "table_all_services_ms": 22.64,
+      "speedup": 7616
+    }
+  ],
+  "backend": "azurite"
+}
