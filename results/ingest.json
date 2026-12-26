@@ -1,0 +1,19 @@
+{
+  "per_event": {
+    "events": 200,
+    "events_per_s": 2.0,
+    "p50_ms": 503.9,
+    "p95_ms": 513.1
+  },
+  "batched": {
+    "events": 5000,
+    "events_per_s": 218.8,
+    "p50_ms_per_event": 0.108
+  },
+  "throttle_backoffs": {
+    "per_event": 0,
+    "batched": 2
+  },
+  "throughput_gain": 109.4,
+  "target": "emulator"
+}

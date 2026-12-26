@@ -1,0 +1,19 @@
+# Local Azure stack: Event Hubs emulator + Azurite (blob/queue/table).
+# Event Hub connection string for local runs:
+#   Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;EntityPath=cloud-ops-events
+services:
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite
+    command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --skipApiVersionCheck --loose
+    ports: ["10000:10000", "10001:10001", "10002:10002"]
+
+  eventhubs:
+    image: mcr.microsoft.com/azure-messaging/eventhubs-emulator:latest
+    depends_on: [azurite]
+    volumes:
+      - ./infra/emulator/Config.json:/Eventhubs_Emulator/ConfigFiles/Config.json:ro
+    environment:
+      BLOB_SERVER: azurite
+      METADATA_SERVER: azurite
+      ACCEPT_EULA: "Y"
+    ports: ["5672:5672"]

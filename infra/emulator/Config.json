@@ -1,0 +1,18 @@
+{
+  "UserConfig": {
+    "NamespaceConfig": [
+      {
+        "Type": "EventHub",
+        "Name": "emulatorNs1",
+        "Entities": [
+          {
+            "Name": "cloud-ops-events",
+            "PartitionCount": "4",
+            "ConsumerGroups": [{ "Name": "cloudops-consumer" }]
+          }
+        ]
+      }
+    ],
+    "LoggingConfig": { "Type": "File" }
+  }
+}

@@ -1,172 +1,115 @@
-from azure.eventhub import EventHubProducerClient, EventData
-import azure.functions as func
-import logging
-import json
-import os
-from datetime import datetime, timezone
-from azure.storage.blob import BlobServiceClient
+"""Azure Functions entry points.
 
+POST /api/telemetry   function-key auth; validates and batches samples into Event Hub
+EventHub trigger      batched consumer: streaming anomaly detection + incident grouping
+GET  /api/events      latest samples (optionally ?service=), newest first
+GET  /api/incidents   latest incidents
+GET  /api/health      liveness
+"""
+import json
+import logging
+import os
+
+import azure.functions as func
+
+from cloudops.pipeline import MAX_BATCH, InvalidEvent, process, validate
+from cloudops.store import TableStore
 
 app = func.FunctionApp()
+EVENT_HUB_NAME = os.getenv("EVENT_HUB_NAME", "cloud-ops-events")
 
-STORAGE_CONNECTION_STR = os.getenv("AzureWebJobsStorage")
-CONTAINER_NAME = "raw-logs"
+# Clients are created once per worker and reused. The original code opened a new
+# Event Hub connection for every request.
+_producer = None
+_store = None
 
 
-def classify_event(data):
-    event_type = data.get("event_type", "unknown")
-    payload = data.get("payload", {})
+def producer():
+    global _producer
+    if _producer is None:
+        from azure.eventhub import EventHubProducerClient
 
-    classification = "normal"
-    alert_reason = None
+        _producer = EventHubProducerClient.from_connection_string(
+            os.environ["EVENT_HUB_SEND_CONNECTION_STR"], eventhub_name=EVENT_HUB_NAME)
+    return _producer
 
-    if event_type == "metrics":
-        cpu = payload.get("cpu_percent", 0)
-        memory = payload.get("memory_percent", 0)
-        error_rate = payload.get("error_rate", 0)
 
-        if error_rate > 0.10:
-            classification = "critical"
-            alert_reason = f"High error rate detected: {error_rate}"
-        elif cpu > 85:
-            classification = "warning"
-            alert_reason = f"High CPU usage detected: {cpu}%"
-        elif memory > 85:
-            classification = "warning"
-            alert_reason = f"High memory usage detected: {memory}%"
+def store():
+    global _store
+    if _store is None:
+        _store = TableStore(os.environ["AzureWebJobsStorage"])
+    return _store
 
-    elif event_type == "simulated_error":
-        severity = payload.get("severity", "low")
 
-        if severity in ["high", "critical"]:
-            classification = "critical"
-            alert_reason = f"Simulated failure severity: {severity}"
-        else:
-            classification = "warning"
-            alert_reason = f"Simulated failure severity: {severity}"
+def _json(body, status=200):
+    return func.HttpResponse(json.dumps(body), status_code=status, mimetype="application/json")
 
-    return {
-        "classification": classification,
-        "alert_reason": alert_reason
-    }
 
-@app.route(route="submitTelemetry", methods=["POST"], auth_level=func.AuthLevel.ANONYMOUS)
-def submitTelemetry(req: func.HttpRequest) -> func.HttpResponse:
+def _limit(req, default=50):
     try:
-        data = req.get_json()
-
-        if "timestamp" not in data:
-            data["timestamp"] = datetime.now(timezone.utc).isoformat()
-
-        event_hub_conn_str = os.getenv("EVENT_HUB_SEND_CONNECTION_STR")
-
-        producer = EventHubProducerClient.from_connection_string(
-            conn_str=event_hub_conn_str
-        )
-
-        with producer:
-            batch = producer.create_batch()
-            batch.add(EventData(json.dumps(data)))
-            producer.send_batch(batch)
-
-        return func.HttpResponse(
-            json.dumps({"message": "Telemetry submitted successfully", "data": data}),
-            status_code=200,
-            mimetype="application/json"
-        )
-
-    except Exception as e:
-        logging.error(f"Failed to submit telemetry: {e}")
-        return func.HttpResponse(
-            json.dumps({"error": str(e)}),
-            status_code=500,
-            mimetype="application/json"
-        )
+        return max(1, min(int(req.params.get("limit", default)), 500))
+    except ValueError:
+        return default
 
 
-@app.route(route="getProcessedEvents", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
-def getProcessedEvents(req: func.HttpRequest) -> func.HttpResponse:
+@app.route(route="telemetry", methods=["POST"], auth_level=func.AuthLevel.FUNCTION)
+def submit_telemetry(req: func.HttpRequest) -> func.HttpResponse:
     try:
-        blob_service_client = BlobServiceClient.from_connection_string(
-            STORAGE_CONNECTION_STR
-        )
-
-        container_client = blob_service_client.get_container_client(CONTAINER_NAME)
-
-        events = []
-
-        for blob in container_client.list_blobs():
-            if blob.name.endswith(".json"):
-                blob_client = container_client.get_blob_client(blob.name)
-                content = blob_client.download_blob().readall()
-                event_data = json.loads(content)
-
-                event_data["blob_name"] = blob.name
-                events.append(event_data)
-
-        events.sort(key=lambda x: x.get("processed_at", ""), reverse=True)
-
-        return func.HttpResponse(
-            json.dumps(events),
-            status_code=200,
-            mimetype="application/json"
-        )
-
-    except Exception as e:
-        logging.error(f"Failed to fetch processed events: {e}")
-        return func.HttpResponse(
-            json.dumps({"error": str(e)}),
-            status_code=500,
-            mimetype="application/json"
-        )
-@app.event_hub_message_trigger(
-    arg_name="event",
-    event_hub_name="cloud-ops-events",
-    connection="EVENT_HUB_LISTEN_CONNECTION_STR"
-)
-def ProcessTelemetryEvents(event: func.EventHubEvent):
+        body = req.get_json()
+    except ValueError:
+        return _json({"error": "body must be JSON"}, 400)
+    items = body if isinstance(body, list) else [body]
+    if not items or len(items) > MAX_BATCH:
+        return _json({"error": f"send 1-{MAX_BATCH} events per request"}, 400)
     try:
-        raw_body = event.get_body().decode("utf-8")
-        data = json.loads(raw_body)
+        events = [validate(e) for e in items]
+    except InvalidEvent as e:
+        return _json({"error": str(e)}, 400)
 
-        classification_result = classify_event(data)
+    from azure.eventhub import EventData
 
-        processed_event = {
-            "processed_at": datetime.now(timezone.utc).isoformat(),
-            "event_type": data.get("event_type", "unknown"),
-            "source": data.get("source", "unknown"),
-            "original_timestamp": data.get("timestamp"),
-            "classification": classification_result["classification"],
-            "alert_reason": classification_result["alert_reason"],
-            "payload": data.get("payload", {})
-        }
+    by_service = {}
+    for e in events:
+        by_service.setdefault(e["service"], []).append(e)
+    # Partition by service so one consumer owns each service's detector state.
+    for service, evs in by_service.items():
+        batch = producer().create_batch(partition_key=service)
+        for e in evs:
+            data = EventData(json.dumps(e))
+            try:
+                batch.add(data)
+            except ValueError:  # batch full: flush and start a new one
+                producer().send_batch(batch)
+                batch = producer().create_batch(partition_key=service)
+                batch.add(data)
+        producer().send_batch(batch)
+    return _json({"accepted": len(events)}, 202)
 
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-        event_type = processed_event["event_type"]
-        classification = processed_event["classification"]
 
-        blob_name = f"{classification}/{event_type}/event-{timestamp}.json"
+@app.event_hub_message_trigger(arg_name="events", event_hub_name=EVENT_HUB_NAME,
+                               connection="EVENT_HUB_LISTEN_CONNECTION_STR", cardinality="many")
+def process_telemetry(events: list[func.EventHubEvent]):
+    parsed = []
+    for ev in events:
+        try:
+            parsed.append(validate(json.loads(ev.get_body())))
+        except (ValueError, InvalidEvent) as e:
+            # Poison messages are logged and dropped so one bad sample can't stall the partition.
+            logging.warning("dropping invalid event: %s", e)
+    stats = process(parsed, store())
+    logging.info("processed batch: %s", stats)
 
-        blob_service_client = BlobServiceClient.from_connection_string(
-            STORAGE_CONNECTION_STR
-        )
 
-        blob_client = blob_service_client.get_blob_client(
-            container=CONTAINER_NAME,
-            blob=blob_name
-        )
+@app.route(route="events", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def get_events(req: func.HttpRequest) -> func.HttpResponse:
+    return _json(store().latest_events(req.params.get("service"), _limit(req)))
 
-        blob_client.upload_blob(
-            json.dumps(processed_event, indent=2),
-            overwrite=True
-        )
 
-        logging.info(
-            f"Stored processed event: {blob_name} | "
-            f"classification={classification} | "
-            f"reason={classification_result['alert_reason']}"
-        )
+@app.route(route="incidents", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def get_incidents(req: func.HttpRequest) -> func.HttpResponse:
+    return _json(store().latest_incidents(_limit(req)))
 
-    except Exception as e:
-        logging.error(f"Failed to process Event Hub event: {e}")
-        raise
+
+@app.route(route="health", methods=["GET"], auth_level=func.AuthLevel.ANONYMOUS)
+def health(req: func.HttpRequest) -> func.HttpResponse:
+    return _json({"status": "ok"})
